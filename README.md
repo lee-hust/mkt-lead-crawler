@@ -37,11 +37,11 @@ Cấu hình trong `config.py`: `SELECTED_CITIES` (tỉnh cần quét) và `ALL_C
 
 | Thành phố mới | Gồm tỉnh cũ | Trang trên infodoanhnghiep (27/11/2026) | Quét (`pages`) | ~ Số công ty |
 |---|---|---|---|---|
-| Hà Nội | Hà Nội | 17.025 | 1.510 | 30.200 |
-| TP. Hồ Chí Minh | TP. Hồ Chí Minh, Bình Dương, Bà Rịa - Vũng Tàu | 32.305 | 2.010 | 40.200 |
-| Cần Thơ | Cần Thơ, Sóc Trăng, Hậu Giang | 1.916 | 410 | 8.200 |
-| Đà Nẵng | Đà Nẵng, Quảng Nam | 3.455 | 560 | 11.200 |
-| Hải Phòng | Hải Phòng, Hải Dương | 3.769 | 560 | 11.200 |
+| Hà Nội | Hà Nội | 17.025 | 1.810 | 36.200 |
+| TP. Hồ Chí Minh | TP. Hồ Chí Minh, Bình Dương, Bà Rịa - Vũng Tàu | 32.305 | 2.080 | 41.600 |
+| Cần Thơ | Cần Thơ, Sóc Trăng, Hậu Giang | 1.916 | 560 | 11.200 |
+| Đà Nẵng | Đà Nẵng, Quảng Nam | 3.455 | 600 | 12.000 |
+| Hải Phòng | Hải Phòng, Hải Dương | 3.769 | 600 | 12.000 |
 
 Mỗi trang 20 công ty, mới thành lập lên trước. Các thành phố được quét xen kẽ từng trang (trang 1 cả 5 thành phố, rồi trang 2...) nên dừng lúc nào file cũng có đủ 5 thành phố; thành phố nào đủ số trang thì dừng, các thành phố còn lại chạy tiếp. `--directory-pages N` đặt cùng N trang cho mọi thành phố (thay số trong `pages`).
 
