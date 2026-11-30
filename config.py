@@ -8,18 +8,18 @@ SELECTED_CITIES = ["Hà Nội", "TP. Hồ Chí Minh", "Cần Thơ", "Đà Nẵng
 # Tỉnh/TP theo địa giới mới (sau sáp nhập 7/2025). Thêm tỉnh: tên -> đường dẫn trên infodoanhnghiep.com
 # (vd. "Ha-Noi" trong https://infodoanhnghiep.com/Ha-Noi/), số trang danh sách tối đa (20 công ty / trang; bỏ trống =
 # DIRECTORY_MAX_PAGES_PER_CITY) và từ khóa không dấu của các tỉnh cũ gộp vào (để nhận ra tỉnh trong địa chỉ cũ và
-# tra tratencongty, vẫn chia theo 63 tỉnh cũ). Hiện tại 5.000 trang ~ 100.000 công ty, chia theo quy mô từng TP trên site
+# tra tratencongty, vẫn chia theo 63 tỉnh cũ). Hiện tại 5.050 trang ~ 101.000 công ty, chia theo quy mô từng TP trên site
 # (HCM ~646 nghìn, Hà Nội ~340 nghìn, Hải Phòng ~75 nghìn, Đà Nẵng ~69 nghìn, Cần Thơ ~38 nghìn), TP nhỏ được nâng lên.
 ALL_CITIES = {
-    "Hà Nội": {"infodoanhnghiep": "Ha-Noi", "pages": 1500, "keys": ["ha-noi"]},
+    "Hà Nội": {"infodoanhnghiep": "Ha-Noi", "pages": 1510, "keys": ["ha-noi"]},
     "TP. Hồ Chí Minh": {
         "infodoanhnghiep": "TP-Ho-Chi-Minh",
-        "pages": 2000,
+        "pages": 2010,
         "keys": ["ho-chi-minh", "tphcm", "tp-hcm", "binh-duong", "ba-ria-vung-tau", "brvt"],
     },
-    "Cần Thơ": {"infodoanhnghiep": "Can-Tho", "pages": 400, "keys": ["can-tho", "soc-trang", "hau-giang"]},
-    "Đà Nẵng": {"infodoanhnghiep": "Da-Nang", "pages": 550, "keys": ["da-nang", "quang-nam"]},
-    "Hải Phòng": {"infodoanhnghiep": "Hai-Phong", "pages": 550, "keys": ["hai-phong", "hai-duong"]},
+    "Cần Thơ": {"infodoanhnghiep": "Can-Tho", "pages": 410, "keys": ["can-tho", "soc-trang", "hau-giang"]},
+    "Đà Nẵng": {"infodoanhnghiep": "Da-Nang", "pages": 560, "keys": ["da-nang", "quang-nam"]},
+    "Hải Phòng": {"infodoanhnghiep": "Hai-Phong", "pages": 560, "keys": ["hai-phong", "hai-duong"]},
 }
 
 # ============================================================ TÌM CÔNG TY
