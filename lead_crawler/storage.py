@@ -30,34 +30,40 @@ def upgrade_csv_columns(
         return True
 
     with path.open("r", encoding=CSV_ENCODING, newline="") as existing_file:
-        csv_reader = csv.reader(existing_file)
-        existing_headers = next(csv_reader, [])
-        if existing_headers == headers:
-            return True
+        existing_headers = next(csv.reader(existing_file), [])
 
-        is_same_kind = bool(existing_headers) and existing_headers[0] == headers[0]
-        if not is_same_kind or len(set(existing_headers)) != len(existing_headers):
-            return False
+    if existing_headers == headers:
+        return True
 
-        rows = [row for row in csv_reader if row]
+    is_same_kind = bool(existing_headers) and existing_headers[0] == headers[0]
+    if not is_same_kind or len(set(existing_headers)) != len(existing_headers):
+        return False
 
     positions = [existing_headers.index(header) if header in existing_headers else -1 for header in headers]
     added_headers = [header for header in headers if header not in existing_headers]
     removed_headers = [header for header in existing_headers if header not in headers]
-    dropped_value_count = sum(
-        1
-        for row in rows
-        for index, header in enumerate(existing_headers)
-        if header in removed_headers and index < len(row) and row[index].strip()
-    )
+    removed_positions = [index for index, header in enumerate(existing_headers) if header in removed_headers]
+    row_count = 0
+    dropped_value_count = 0
     backup_path = path.with_name(f"{path.stem}_truoc_nang_cap_{datetime.now():%Y%m%d_%H%M%S}{path.suffix}")
     temporary_path = path.with_name(path.name + ".tmp")
     try:
         shutil.copy2(path, backup_path)
-        with temporary_path.open("w", encoding=CSV_ENCODING, newline="") as upgraded_file:
+        # Ghi lần lượt từng dòng, không nạp cả file (file lớn không vừa RAM server).
+        with (
+            path.open("r", encoding=CSV_ENCODING, newline="") as existing_file,
+            temporary_path.open("w", encoding=CSV_ENCODING, newline="") as upgraded_file,
+        ):
+            csv_reader = csv.reader(existing_file)
+            next(csv_reader, None)
             csv_writer = csv.writer(upgraded_file)
             csv_writer.writerow(headers)
-            for row in rows:
+            for row in csv_reader:
+                if not row:
+                    continue
+
+                row_count += 1
+                dropped_value_count += sum(1 for index in removed_positions if index < len(row) and row[index].strip())
                 csv_writer.writerow([row[position] if 0 <= position < len(row) else "" for position in positions])
 
         os.replace(temporary_path, path)
@@ -69,7 +75,7 @@ def upgrade_csv_columns(
     logger.warning(
         "Đã nâng cấp cột của %s (%d dòng, giữ nguyên dữ liệu): thêm %s; bỏ %s (%d ô có dữ liệu). Bản gốc: %s",
         path.name,
-        len(rows),
+        row_count,
         ", ".join(added_headers) or "không",
         ", ".join(removed_headers) or "không",
         dropped_value_count,

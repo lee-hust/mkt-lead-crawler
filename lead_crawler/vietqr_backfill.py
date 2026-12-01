@@ -11,7 +11,7 @@ import time
 from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Iterator, Optional
 
 from lead_crawler.http_client import HttpClient
 from lead_crawler.models import COMPANY_COLUMNS, CONTACT_COLUMNS, Company
@@ -118,26 +118,31 @@ def run_vietqr_backfill(settings: Settings) -> int:
 
         return 0
 
-    _, rows = read_csv_rows(companies_path)
-    companies = [company_from_row(row) for row in rows]
-    renamed_count = rename_old_provinces(
-        companies,
-        settings.all_cities,
-    )
-    if renamed_count:
-        save_companies(companies_path, company_headers, companies)
-        logger.info("Giai đoạn 2: đổi tên tỉnh cũ sang tỉnh/TP mới (sau sáp nhập) cho %d công ty", renamed_count)
+    # Đọc lần lượt từng dòng, chỉ giữ công ty cần tra bù (file vài trăm nghìn dòng không vừa RAM server).
     use_infodoanhnghiep = settings.use_infodoanhnghiep
     use_doanhnghiep_biz = settings.use_doanhnghiep_biz
-    pending_companies = [
-        company
-        for company in companies
-        if needs_tax_data(company) or (use_doanhnghiep_biz and needs_phone(company))
-    ]
+    pending_by_row: dict[int, Company] = {}
+    company_count = 0
+    renamed_count = 0
+    for row_index, row in enumerate(iter_csv_rows(companies_path)):
+        company_count += 1
+        company = company_from_row(row)
+        renamed_count += rename_old_province(
+            company,
+            settings.all_cities,
+        )
+        if needs_tax_data(company) or (use_doanhnghiep_biz and needs_phone(company)):
+            pending_by_row[row_index] = company
+
+    if renamed_count:
+        save_companies(companies_path, company_headers, pending_by_row, settings.all_cities)
+        logger.info("Giai đoạn 2: đổi tên tỉnh cũ sang tỉnh/TP mới (sau sáp nhập) cho %d công ty", renamed_count)
+
+    pending_companies = list(pending_by_row.values())
     missing_tax_data_count = sum(1 for company in pending_companies if needs_tax_data(company))
     missing_phone_count = sum(1 for company in pending_companies if use_doanhnghiep_biz and needs_phone(company))
     if not pending_companies:
-        logger.info("=== Giai đoạn 2: cả %d công ty đều không cần tra bù", len(companies))
+        logger.info("=== Giai đoạn 2: cả %d công ty đều không cần tra bù", company_count)
 
         return 0
 
@@ -176,7 +181,7 @@ def run_vietqr_backfill(settings: Settings) -> int:
         "=== Giai đoạn 2: tra bù cho %d / %d công ty (%d thiếu dữ liệu thuế, %d thiếu số điện thoại); nguồn: %s; "
         "ước tính ban đầu %s, tiến độ theo tốc độ thực tế được in %d phút một lần",
         len(pending_companies),
-        len(companies),
+        company_count,
         missing_tax_data_count,
         missing_phone_count,
         ", ".join(
@@ -264,12 +269,12 @@ def run_vietqr_backfill(settings: Settings) -> int:
             is_save_due = time.monotonic() - last_save_time >= SAVE_INTERVAL_SECONDS
             if unsaved_count and (is_save_due or unsaved_count >= SAVE_MAX_UNSAVED):
                 last_save_time = time.monotonic()
-                if save_companies(companies_path, company_headers, companies):
+                if save_companies(companies_path, company_headers, pending_by_row, settings.all_cities):
                     unsaved_count = 0
                     logger.info("Giai đoạn 2: đã lưu vào %s", companies_path.name)
     finally:
         if unsaved_count:
-            save_companies(companies_path, company_headers, companies)
+            save_companies(companies_path, company_headers, pending_by_row, settings.all_cities)
 
         if changed_tax_codes:
             update_contact_tax_codes(settings.output_dir / "contacts.csv", changed_tax_codes)
@@ -316,27 +321,23 @@ def needs_tax_data(company: Company) -> bool:
     )
 
 
-def rename_old_provinces(
-    companies: list[Company],
+def rename_old_province(
+    company: Company,
     all_cities: dict[str, list[str]],
-) -> int:
+) -> bool:
     """
     Đổi tên tỉnh cũ (vd. Bình Dương) ở cột Khu vực quét và Tỉnh/TP sang tỉnh/TP mới chứa nó (TP. Hồ Chí Minh).
-    Trả về số công ty được đổi.
+    Trả về True nếu có đổi.
     """
-    renamed_count = 0
-    for company in companies:
-        is_renamed = False
-        for attribute_name in ("target_city", "city"):
-            old_name = getattr(company, attribute_name)
-            new_name = find_city_in_text(old_name, all_cities) if old_name else ""
-            if new_name and new_name != old_name:
-                setattr(company, attribute_name, new_name)
-                is_renamed = True
+    is_renamed = False
+    for attribute_name in ("target_city", "city"):
+        old_name = getattr(company, attribute_name)
+        new_name = find_city_in_text(old_name, all_cities) if old_name else ""
+        if new_name and new_name != old_name:
+            setattr(company, attribute_name, new_name)
+            is_renamed = True
 
-        renamed_count += is_renamed
-
-    return renamed_count
+    return is_renamed
 
 
 def needs_phone(company: Company) -> bool:
@@ -364,16 +365,29 @@ def company_from_row(row: list[str]) -> Company:
 def save_companies(
     companies_path: Path,
     company_headers: list[str],
-    companies: list[Company],
+    companies_by_row: dict[int, Company],
+    all_cities: dict[str, list[str]],
 ) -> bool:
     """
-    Ghi lại toàn bộ companies.csv.
+    Ghi lại companies.csv theo từng dòng (không nạp cả file): dòng có trong companies_by_row thì ghi bản đã tra bù,
+    dòng khác giữ nguyên (chỉ đổi tên tỉnh cũ nếu có). Ghi file tạm rồi thay; False nếu không ghi được.
     """
+
+    def iter_saved_rows():
+        for row_index, row in enumerate(iter_csv_rows(companies_path)):
+            company = companies_by_row.get(row_index)
+            if company is None:
+                company = company_from_row(row)
+                if not rename_old_province(company, all_cities):
+                    yield row
+                    continue
+
+            yield company.to_csv_row()
 
     return write_csv_rows(
         companies_path,
         company_headers,
-        [company.to_csv_row() for company in companies],
+        iter_saved_rows(),
     )
 
 
@@ -406,6 +420,18 @@ def update_contact_tax_codes(
     )
 
 
+def iter_csv_rows(path: Path) -> Iterator[list[str]]:
+    """
+    Từng dòng dữ liệu (bỏ dòng tiêu đề, dòng trống) của file CSV, đọc dần không nạp cả file.
+    """
+    with path.open("r", encoding=CSV_ENCODING, newline="") as csv_file:
+        csv_reader = csv.reader(csv_file)
+        next(csv_reader, None)
+        for row in csv_reader:
+            if row:
+                yield row
+
+
 def read_csv_rows(path: Path) -> tuple[list[str], list[list[str]]]:
     """
     Đọc dòng tiêu đề và các dòng dữ liệu của file CSV.
@@ -421,7 +447,7 @@ def read_csv_rows(path: Path) -> tuple[list[str], list[list[str]]]:
 def write_csv_rows(
     path: Path,
     headers: list[str],
-    rows: list[list[str]],
+    rows: Iterable[list[str]],
 ) -> bool:
     """
     Ghi file tạm rồi thay file cũ; False nếu không ghi được (vd. đang mở bằng Excel).
