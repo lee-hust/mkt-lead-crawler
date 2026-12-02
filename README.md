@@ -104,6 +104,10 @@ scp root@IP_SERVER:/opt/mkt-lead-crawler/output/companies.csv /d/mkt-lead-crawle
 
 Tool tự khóa thư mục output (không chạy chồng), dừng an toàn khi `docker stop`, log tự xoay vòng (5 file x 10 MB).
 
+## Lọc dữ liệu theo ngành
+
+Thư mục `loc_du_lieu/` lọc `companies.csv` theo mã ngành VSIC, vd. `python loc_du_lieu/loc_theo_vsic.py 3250` ghi ra `output_server/loc_vsic_3250.csv`. Xem `loc_du_lieu/README.md`.
+
 ## Nguyên tắc thu thập
 
 - Tuân thủ `robots.txt`, giãn cách request, khai báo đúng là bot. Không vượt Cloudflare / CAPTCHA, không đọc dữ liệu site cố ý ẩn (SĐT dạng ảnh trên tratencongty, email mã hóa trên doanhnghiep.biz), không đoán email.
