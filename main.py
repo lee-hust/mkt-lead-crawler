@@ -4,15 +4,13 @@
 
 import argparse
 import logging
-import os
 import signal
 import sys
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Optional, TextIO
 
 import config
 from lead_crawler.pipeline import ALL_DISCOVERY_SOURCES, Settings, run_crawl
+from lead_crawler.runtime import acquire_run_lock, handle_stop_signal, setup_logging, use_utf8_console
 from lead_crawler.vietqr_backfill import run_vietqr_backfill
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -136,70 +134,11 @@ def build_settings(arguments: argparse.Namespace) -> Settings:
     )
 
 
-def setup_logging(output_dir: Path) -> None:
-    """
-    Log ra màn hình và file output/crawl.log (tự xoay vòng: tối đa 5 file x 10 MB để không đầy ổ server).
-    """
-    output_dir.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-        handlers=[
-            logging.StreamHandler(sys.stdout),
-            RotatingFileHandler(
-                output_dir / "crawl.log",
-                maxBytes=10 * 1024 * 1024,
-                backupCount=5,
-                encoding="utf-8",
-            ),
-        ],
-    )
-
-
-def acquire_run_lock(output_dir: Path) -> Optional[TextIO]:
-    """
-    Khóa thư mục output để không có 2 tiến trình cùng ghi CSV. Trả về None nếu đang bị khóa.
-    """
-    output_dir.mkdir(parents=True, exist_ok=True)
-    lock_file = (output_dir / ".run.lock").open("a+")
-    try:
-        if os.name == "nt":
-            import msvcrt
-
-            lock_file.seek(0)
-            msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        lock_file.close()
-
-        return None
-
-    return lock_file
-
-
-def handle_stop_signal(
-    signal_number,
-    frame,
-) -> None:
-    """
-    Server gửi SIGTERM khi dừng dịch vụ (systemctl stop, docker stop): dừng giống Ctrl+C để đóng file gọn gàng.
-    """
-    raise KeyboardInterrupt
-
-
 def main() -> int:
     """
     Chạy chương trình; trả về mã thoát (0 = thành công) để cron / systemd / Docker theo dõi.
     """
-    # Console Windows mặc định cp1252 không in được tiếng Việt.
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
-
+    use_utf8_console()
     arguments = parse_args()
     settings = build_settings(arguments)
     setup_logging(settings.output_dir)

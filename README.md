@@ -90,6 +90,12 @@ bash /root/chay_tren_server.sh
 
 Thêm tham số sau tên script để bản mới chạy luôn với tham số đó, vd. `bash /root/chay_tren_server.sh --vietqr-backfill`. Script dừng container cũ an toàn (`docker stop -t 60`) sau khi build xong; build lỗi thì giữ nguyên container đang chạy.
 
+| Lệnh | Việc |
+|---|---|
+| `bash /root/chay_tren_server.sh` | Cào theo tỉnh: tạo lại container `mkt-crawler` |
+| `bash /root/chay_tren_server.sh --nganh` | Cào theo ngành: tạo lại container `mkt-crawler-yte` (xem `cao_theo_nganh/README.md`) |
+| `bash /root/chay_tren_server.sh --chi-build` | Chỉ cập nhật code và build image, không đụng container nào (vd. để lọc VSIC bằng bản mới) |
+
 Đổi tham số mà không deploy lại (vd. chỉ giai đoạn 2):
 
 ```bash
@@ -104,9 +110,29 @@ scp root@IP_SERVER:/opt/mkt-lead-crawler/output/companies.csv /d/mkt-lead-crawle
 
 Tool tự khóa thư mục output (không chạy chồng), dừng an toàn khi `docker stop`, log tự xoay vòng (5 file x 10 MB).
 
-## Lọc dữ liệu theo ngành
+## Cào theo ngành, lọc theo mã ngành
 
-Thư mục `loc_du_lieu/` lọc `companies.csv` theo mã ngành VSIC, vd. `python loc_du_lieu/loc_theo_vsic.py 3250` ghi ra `output_server/loc_vsic_3250.csv`. Xem `loc_du_lieu/README.md`.
+- `cao_theo_nganh/`: cào công ty theo ngành trên infodoanhnghiep.com/nganh (cả nước, mặc định 17 ngành y tế), ghi riêng vào `cao_theo_nganh/output/`. Xem `cao_theo_nganh/README.md`.
+- `loc_du_lieu/`: lọc `companies.csv` theo mã ngành VSIC, vd. `python loc_du_lieu/loc_theo_vsic.py 3250` ghi ra `output_server/loc_vsic_3250.csv`. Xem `loc_du_lieu/README.md`.
+
+## Cấu trúc code
+
+Các thư mục công cụ chỉ có file chạy (đọc tham số) và file cấu hình; mọi phần xử lý nằm trong gói `lead_crawler`:
+
+| Đường dẫn | Việc |
+|---|---|
+| `main.py`, `config.py` | Cào theo tỉnh: file chạy, cấu hình |
+| `cao_theo_nganh/cao_theo_nganh.py`, `cao_theo_nganh/config_nganh.py` | Cào theo ngành: file chạy, cấu hình |
+| `loc_du_lieu/loc_theo_vsic.py` | Lọc VSIC: file chạy |
+| `lead_crawler/pipeline.py` | Luồng cào theo tỉnh, `Settings`, danh sách nguồn bổ sung |
+| `lead_crawler/industry_pipeline.py` | Luồng cào theo ngành |
+| `lead_crawler/vietqr_backfill.py` | Giai đoạn 2 (tra bù) |
+| `lead_crawler/runtime.py` | Dùng chung cho các file chạy: log xoay vòng, khóa thư mục output, dừng an toàn |
+| `lead_crawler/sources/` | Từng nguồn dữ liệu (`infodoanhnghiep_nganh.py`: danh mục ngành và danh sách theo ngành) |
+| `lead_crawler/provinces.py` | Tỉnh/thành mới, lấy Tỉnh/TP từ địa chỉ |
+| `lead_crawler/vsic.py`, `lead_crawler/vsic_filter.py` | Đọc mã VSIC, lọc file CSV |
+| `lead_crawler/models.py`, `lead_crawler/storage.py` | Bộ cột, ghi CSV, gộp trùng |
+| `lead_crawler/http_client.py` | Tải trang: robots.txt, giãn cách request theo từng site, thử lại |
 
 ## Nguyên tắc thu thập
 

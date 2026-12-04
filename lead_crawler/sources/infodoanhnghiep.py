@@ -1,6 +1,7 @@
 """
 infodoanhnghiep.com: tìm công ty theo tỉnh/thành (địa giới mới, công ty mới lên trước) và tra theo MST
 (tìm kiếm -> trang chi tiết) lấy dữ liệu thuế, số lao động, ngành nghề. Không lấy số tài khoản ngân hàng.
+Danh sách theo ngành ở infodoanhnghiep_nganh.py, dùng chung các hàm duyệt danh sách ở đây.
 """
 
 import json
@@ -11,7 +12,7 @@ from collections import deque
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
-from typing import Optional
+from typing import Optional, TypeVar
 
 from lead_crawler.html_soup import make_soup
 from lead_crawler.http_client import HttpClient
@@ -32,9 +33,12 @@ MAX_INDUSTRIES = 100
 BRANCH_COUNT_PATTERN = re.compile(r"có\s+([\d.,]+)\s+chi nhánh", re.IGNORECASE)
 DATE_PATTERN = re.compile(r"\d{2}/\d{2}/\d{4}")
 TAX_CODE_SOURCE_INFODOANHNGHIEP = "infodoanhnghiep.com"
-# Số trang danh sách lỗi liên tiếp thì dừng tỉnh đó; file lưu trang đã xong của từng tỉnh (trong thư mục output).
+# Số trang danh sách lỗi liên tiếp thì dừng danh sách đó; file lưu trang đã xong của từng tỉnh (trong thư mục output).
 MAX_FAILED_PAGES = 3
 PROGRESS_FILE_NAME = "tien_do_infodoanhnghiep.json"
+
+# Thứ trả về cho mỗi dòng của trang danh sách khi duyệt xen kẽ (Company, hoặc (tên ngành, Company) khi cào theo ngành).
+ListingResult = TypeVar("ListingResult")
 
 
 class InfoDoanhNghiepSource(EnrichmentSource):
@@ -87,7 +91,7 @@ class InfoDoanhNghiepSource(EnrichmentSource):
         if done_pages:
             logger.info("[%s] đọc tiếp sau trang đã xong (%s): %s", self.name, progress_path.name, done_pages)
 
-        city_page_iterators = deque()
+        city_pages: dict[str, Iterator[tuple[int, list[Company]]]] = {}
         city_max_pages: dict[str, Optional[int]] = {}
         for city_name in cities:
             province_path = province_paths.get(city_name)
@@ -96,13 +100,11 @@ class InfoDoanhNghiepSource(EnrichmentSource):
                 continue
 
             city_max_pages[city_name] = (max_pages_by_city or {}).get(city_name, max_pages)
-            city_page_iterators.append(
-                self._iter_city_pages(
-                    city_name,
-                    province_path,
-                    done_pages.get(city_name, 0) + 1,
-                    city_max_pages[city_name],
-                )
+            city_pages[city_name] = self._iter_city_pages(
+                city_name,
+                province_path,
+                done_pages.get(city_name, 0) + 1,
+                city_max_pages[city_name],
             )
 
         logger.info(
@@ -111,22 +113,12 @@ class InfoDoanhNghiepSource(EnrichmentSource):
             ", ".join(f"{city_name} {pages or 'không giới hạn'}" for city_name, pages in city_max_pages.items()),
         )
 
-        while city_page_iterators and not self.is_blocked():
-            city_page_iterator = city_page_iterators.popleft()
-            city_page = next(city_page_iterator, None)
-            if city_page is None:
-                continue
-
-            city_name, page_number, companies = city_page
-            yield from companies
-
-            # Tới đây thì mọi công ty của trang đã được xử lý xong.
-            done_pages[city_name] = page_number
-            save_done_pages(
-                progress_path,
-                done_pages,
-            )
-            city_page_iterators.append(city_page_iterator)
+        yield from iter_interleaved_listings(
+            self.http_client,
+            city_pages,
+            done_pages,
+            progress_path,
+        )
 
     def _iter_city_pages(
         self,
@@ -134,45 +126,19 @@ class InfoDoanhNghiepSource(EnrichmentSource):
         province_path: str,
         first_page: int,
         max_pages: Optional[int],
-    ) -> Iterator[tuple[str, int, list[Company]]]:
+    ) -> Iterator[tuple[int, list[Company]]]:
         """
-        Từng trang danh sách của một tỉnh: (tên tỉnh, số trang, công ty). Dừng khi gặp trang toàn công ty đã gặp
-        hoặc MAX_FAILED_PAGES trang lỗi liên tiếp.
+        Từng trang danh sách của một tỉnh: (số trang, công ty).
         """
-        seen_tax_codes: set[str] = set()
-        failed_count = 0
-        page_number = first_page
-        while max_pages is None or page_number <= max_pages:
-            page_url = f"{BASE_URL}/{province_path}/" + (f"trang-{page_number}/" if page_number > 1 else "")
-            page_html = self.http_client.get_text(
-                page_url,
-                wait_if_rate_limited=True,
-            )
-            if page_html is None:
-                failed_count += 1
-                if self.is_blocked() or failed_count >= MAX_FAILED_PAGES:
-                    logger.info("[%s] %s: không đọc được trang %d, dừng tỉnh này", self.name, city_name, page_number)
-
-                    return
-
-                page_number += 1
-                continue
-
-            failed_count = 0
-            listing_items = [
-                listing_item
-                for listing_item in parse_listing_page(page_html)
-                if listing_item["tax_code"] not in seen_tax_codes
-            ]
-            if not listing_items:
-                logger.info("[%s] %s trang %d không có công ty mới, dừng tỉnh này", self.name, city_name, page_number)
-
-                return
-
-            seen_tax_codes.update(listing_item["tax_code"] for listing_item in listing_items)
-            logger.info("[%s] %s trang %d: %d công ty", self.name, city_name, page_number, len(listing_items))
-            yield city_name, page_number, [company_from_listing(listing_item, city_name) for listing_item in listing_items]
-            page_number += 1
+        listing_pages = iter_listing_pages(
+            self.http_client,
+            city_name,
+            province_path,
+            first_page,
+            max_pages,
+        )
+        for page_number, listing_items in listing_pages:
+            yield page_number, [company_from_listing(listing_item, city_name) for listing_item in listing_items]
 
     def enrich(self, company: Company) -> list[ContactPerson]:
         """
@@ -264,7 +230,12 @@ class InfoDoanhNghiepSource(EnrichmentSource):
 
         company.set_if_empty("short_name", values.get("ten-giao-dich", ""))
         company.set_if_empty("tax_office", values.get("noi-dang-ky-quan-ly", ""))
-        company.set_if_empty("registered_address", values.get("dia-chi", ""))
+        # Công ty cũ không có ô "Địa chỉ" mà có "Địa chỉ (trước sáp nhập)" và "Địa chỉ (sau sáp nhập - tham khảo)":
+        # địa chỉ đăng ký = trước sáp nhập, địa chỉ = sau sáp nhập (tỉnh mới).
+        old_address = values.get("dia-chi-truoc-sap-nhap", "")
+        new_address = values.get("dia-chi-sau-sap-nhap-tham-khao", "")
+        company.set_if_empty("registered_address", values.get("dia-chi") or old_address or new_address)
+        company.set_if_empty("address", new_address or old_address)
         company.set_if_empty("license_date", values.get("ngay-cap-giay-phep", ""))
         company.set_if_empty("operating_since", values.get("ngay-bat-dau-hoat-dong", ""))
         company.set_if_empty("employee_count", re.sub(r"[^\d]", "", values.get("so-lao-dong", "")))
@@ -324,6 +295,95 @@ def save_done_pages(
         os.replace(temporary_path, progress_path)
     except OSError as error:
         logger.warning("Không ghi được %s (%s)", progress_path.name, error)
+
+
+def listing_page_url(
+    listing_path: str,
+    page_number: int,
+) -> str:
+    """
+    Link trang N của một danh sách, vd. "Ha-Noi" -> /Ha-Noi/trang-2/, "nganh/hoat-dong-y-te" -> /nganh/hoat-dong-y-te/.
+    """
+    page_path = f"trang-{page_number}/" if page_number > 1 else ""
+
+    return f"{BASE_URL}/{listing_path}/{page_path}"
+
+
+def iter_listing_pages(
+    http_client: HttpClient,
+    listing_label: str,
+    listing_path: str,
+    first_page: int,
+    last_page: Optional[int],
+) -> Iterator[tuple[int, list[dict[str, str]]]]:
+    """
+    Từng trang của một danh sách (theo tỉnh hoặc theo ngành, 20 công ty / trang): (số trang, các dòng công ty chưa gặp).
+    Dừng sau last_page (None = không giới hạn), khi gặp trang toàn công ty đã gặp
+    hoặc MAX_FAILED_PAGES trang lỗi liên tiếp.
+    """
+    seen_tax_codes: set[str] = set()
+    failed_count = 0
+    page_number = first_page
+    while last_page is None or page_number <= last_page:
+        page_html = http_client.get_text(
+            listing_page_url(listing_path, page_number),
+            wait_if_rate_limited=True,
+        )
+        if page_html is None:
+            failed_count += 1
+            if http_client.is_blocked(HOST) or failed_count >= MAX_FAILED_PAGES:
+                logger.info("[%s] %s: không đọc được trang %d, dừng danh sách này", HOST, listing_label, page_number)
+
+                return
+
+            page_number += 1
+            continue
+
+        failed_count = 0
+        listing_items = [
+            listing_item
+            for listing_item in parse_listing_page(page_html)
+            if listing_item["tax_code"] not in seen_tax_codes
+        ]
+        if not listing_items:
+            logger.info("[%s] %s trang %d không có công ty mới, dừng danh sách này", HOST, listing_label, page_number)
+
+            return
+
+        seen_tax_codes.update(listing_item["tax_code"] for listing_item in listing_items)
+        last_page_text = f"/{last_page}" if last_page else ""
+        logger.info("[%s] %s trang %d%s: %d công ty", HOST, listing_label, page_number, last_page_text, len(listing_items))
+        yield page_number, listing_items
+        page_number += 1
+
+
+def iter_interleaved_listings(
+    http_client: HttpClient,
+    listing_pages: dict[str, Iterator[tuple[int, list[ListingResult]]]],
+    done_pages: dict[str, int],
+    progress_path: Optional[Path],
+) -> Iterator[ListingResult]:
+    """
+    Duyệt xen kẽ nhiều danh sách (khóa -> các trang): trang 1 mọi danh sách, rồi trang 2...
+    Mỗi trang xử lý xong thì ghi done_pages[khóa] vào progress_path để lần sau đọc tiếp từ trang sau.
+    """
+    listing_page_iterators = deque(listing_pages.items())
+    while listing_page_iterators and not http_client.is_blocked(HOST):
+        listing_key, listing_page_iterator = listing_page_iterators.popleft()
+        listing_page = next(listing_page_iterator, None)
+        if listing_page is None:
+            continue
+
+        page_number, listing_results = listing_page
+        yield from listing_results
+
+        # Tới đây thì mọi công ty của trang đã được xử lý xong.
+        done_pages[listing_key] = page_number
+        save_done_pages(
+            progress_path,
+            done_pages,
+        )
+        listing_page_iterators.append((listing_key, listing_page_iterator))
 
 
 def parse_listing_page(page_html: str) -> list[dict[str, str]]:

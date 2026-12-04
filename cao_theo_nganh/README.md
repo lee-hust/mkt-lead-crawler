@@ -5,14 +5,18 @@ Cào danh sách công ty của từng ngành trên https://infodoanhnghiep.com/n
 - 11 ngành có chữ "y tế" (bán lẻ thuốc, dụng cụ y tế; sản xuất thiết bị y tế; hoạt động y tế; bệnh viện, trạm y tế; quản lý nhà nước về y tế...).
 - 6 ngành liên quan: phòng khám đa khoa, chuyên khoa và nha khoa; bệnh viện, trạm xá; sản xuất thuốc, hoá dược; 2 ngành điều dưỡng; thú y.
 
-Thư mục này **không sửa code của tool cào theo tỉnh**: chỉ import lại `lead_crawler` và `main.py`. Kết quả ghi riêng vào `cao_theo_nganh/output/` và tool **không cho ghi** vào `output/`, `output_server/`, `output_cu/`.
+Kết quả ghi riêng vào `cao_theo_nganh/output/`; tool **không cho ghi** vào `output/`, `output_server/`, `output_cu/` (thư mục của cào theo tỉnh).
+
+Thư mục này chỉ có file chạy và file cấu hình, phần xử lý nằm trong `lead_crawler` (dùng chung với cào theo tỉnh):
 
 | File | Việc |
 |---|---|
-| `cao_theo_nganh.py` | Chạy cào |
+| `cao_theo_nganh.py` | Chạy cào: đọc tham số, chọn thư mục kết quả, ghi log, khóa thư mục |
 | `config_nganh.py` | Danh sách ngành, số trang tối đa, các nguồn bổ sung |
-| `nganh.py` | Đọc danh mục ngành, duyệt danh sách công ty từng ngành |
-| `tinh_thanh.py` | Lấy Tỉnh/TP (34 tỉnh mới) từ địa chỉ, đổi tỉnh cũ sang tỉnh mới |
+| `lead_crawler/industry_pipeline.py` | Luồng cào: danh mục ngành → danh sách công ty → các nguồn bổ sung → ghi CSV |
+| `lead_crawler/sources/infodoanhnghiep_nganh.py` | Đọc danh mục ngành, duyệt danh sách công ty từng ngành (xen kẽ, đọc tiếp) |
+| `lead_crawler/sources/infodoanhnghiep.py` | Đọc trang danh sách / trang chi tiết infodoanhnghiep (chung với cào theo tỉnh) |
+| `lead_crawler/provinces.py` | Lấy Tỉnh/TP (34 tỉnh mới) từ địa chỉ, đổi tỉnh cũ sang tỉnh mới |
 
 ## Kết quả
 
@@ -44,39 +48,35 @@ python cao_theo_nganh/cao_theo_nganh.py --no-registry         # bỏ tratencongt
 
 ## Chạy trên server
 
-Image `mkt-lead-crawler` đã có `lead_crawler`, nên chỉ cần chép thư mục này lên server rồi chạy bằng image đó, không phải build lại. Container riêng tên `mkt-crawler-yte` ghi vào `/opt/mkt-lead-crawler/cao_theo_nganh/output`, không đụng `/opt/mkt-lead-crawler/output`.
+Code cào theo ngành nằm trong image `mkt-lead-crawler`, cập nhật bằng cùng file `chay_tren_server.sh` với cào theo tỉnh. Container riêng tên `mkt-crawler-yte` ghi vào `/opt/mkt-lead-crawler/cao_theo_nganh/output`, không đụng `/opt/mkt-lead-crawler/output`.
 
-1. Trên server, tạo thư mục:
-
-   ```bash
-   mkdir -p /opt/mkt-lead-crawler/cao_theo_nganh
-   ```
-
-2. Trên máy (Git Bash), chỉ chép file code (không chép `output/` nếu đã chạy thử trên máy):
+1. Trên máy (Git Bash), chép script lên server:
 
    ```bash
-   scp /d/mkt-lead-crawler/cao_theo_nganh/*.py /d/mkt-lead-crawler/cao_theo_nganh/README.md root@IP_SERVER:/opt/mkt-lead-crawler/cao_theo_nganh/
+   scp /d/mkt-lead-crawler/chay_tren_server.sh root@IP_SERVER:/root/
    ```
 
-3. Trên server, tạm dừng tool cào theo tỉnh (dữ liệu và tiến độ được giữ nguyên):
+2. Trên server, tạm dừng tool cào theo tỉnh nếu đang chạy (dữ liệu và tiến độ được giữ nguyên):
 
    ```bash
    docker stop -t 60 mkt-crawler
    ```
 
-4. Trên server, chạy cào ngành y tế ở chế độ nền:
+3. Trên server, cập nhật code, build lại image và chạy cào theo ngành ở chế độ nền:
 
    ```bash
-   docker run -d --name mkt-crawler-yte -v /opt/mkt-lead-crawler/cao_theo_nganh:/app/cao_theo_nganh --entrypoint python mkt-lead-crawler cao_theo_nganh/cao_theo_nganh.py
+   bash /root/chay_tren_server.sh --nganh
    ```
 
-5. Xem log:
+   Container `mkt-crawler-yte` cũ (nếu có) được dừng an toàn rồi tạo lại; `companies.csv` và `tien_do_nganh.json` giữ nguyên nên tool đọc tiếp từ trang đã dừng. Tham số thêm sau `--nganh` được chuyển cho `cao_theo_nganh.py`, vd. `bash /root/chay_tren_server.sh --nganh --no-registry`.
+
+4. Xem log:
 
    ```bash
    docker logs -f --tail 50 mkt-crawler-yte
    ```
 
-Dừng / chạy tiếp cào y tế: `docker stop -t 60 mkt-crawler-yte`, rồi `docker start mkt-crawler-yte` (đọc tiếp từ chỗ dừng). Cào xong (hoặc muốn quay lại) thì chạy tiếp tool cào theo tỉnh: `docker start mkt-crawler`. Không nên chạy cả hai cùng lúc vì sẽ gửi request tới infodoanhnghiep gấp đôi.
+Dừng / chạy tiếp cào theo ngành: `docker stop -t 60 mkt-crawler-yte`, rồi `docker start mkt-crawler-yte` (đọc tiếp từ chỗ dừng). Cào xong thì chạy tiếp tool cào theo tỉnh: `docker start mkt-crawler`. Không nên chạy cả hai cùng lúc vì sẽ gửi request tới infodoanhnghiep gấp đôi (script in dòng `Luu y` khi thấy container kia đang chạy).
 
 Tải kết quả về máy (Git Bash):
 

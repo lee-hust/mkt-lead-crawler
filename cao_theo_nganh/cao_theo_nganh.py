@@ -1,6 +1,7 @@
 """
 Cào doanh nghiệp theo ngành trên infodoanhnghiep.com, cả nước (mặc định 17 ngành y tế trong config_nganh.py).
-Kết quả ghi riêng vào cao_theo_nganh/output/ (companies.csv cùng bộ cột với tool cào theo tỉnh), không đụng output/.
+Kết quả ghi riêng vào cao_theo_nganh/output/ (companies.csv cùng bộ cột với cào theo tỉnh), không đụng output/.
+Logic ở lead_crawler/industry_pipeline.py và lead_crawler/sources/infodoanhnghiep_nganh.py.
 PyCharm: Run file này; dòng lệnh (ở thư mục dự án): python cao_theo_nganh/cao_theo_nganh.py --help.
 """
 
@@ -13,35 +14,24 @@ from typing import Optional
 
 FOLDER_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = FOLDER_DIR.parent
-# Dùng lại code của tool cào theo tỉnh (lead_crawler, main.py) ở thư mục dự án, không sửa code đó.
+# Chạy thẳng file này thì Python chỉ thấy thư mục cao_theo_nganh: thêm thư mục dự án để import được lead_crawler.
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(1, str(PROJECT_DIR))
 
 import config_nganh  # noqa: E402
-from lead_crawler.pipeline import (  # noqa: E402
-    Settings,
-    build_enrichment_sources,
-    build_http_client,
-    enrich_company,
-    finalize_contacts,
+from lead_crawler.industry_pipeline import run_industry_crawl  # noqa: E402
+from lead_crawler.pipeline import Settings, build_http_client  # noqa: E402
+from lead_crawler.runtime import (  # noqa: E402
+    acquire_run_lock,
+    handle_stop_signal,
+    setup_logging,
+    use_utf8_console,
 )
-from lead_crawler.sources.infodoanhnghiep import InfoDoanhNghiepSource  # noqa: E402
-from lead_crawler.sources.tratencongty import TraTenCongTySource  # noqa: E402
-from lead_crawler.models import Company  # noqa: E402
-from lead_crawler.storage import CsvStore  # noqa: E402
-from lead_crawler.text_utils import to_ascii_key  # noqa: E402
-from main import acquire_run_lock, handle_stop_signal, setup_logging  # noqa: E402
-from nganh import (  # noqa: E402
-    PROGRESS_FILE_NAME,
-    InfoDoanhNghiepAddressSource,
-    fetch_industry_index,
-    iter_industry_companies,
-)
-from tinh_thanh import province_from_address  # noqa: E402
+from lead_crawler.sources.infodoanhnghiep_nganh import fetch_industry_index, find_industries  # noqa: E402
 
 logger = logging.getLogger("cao_theo_nganh")
 
-# Thư mục kết quả của tool cào theo tỉnh: không cho ghi vào để khỏi lẫn / mất dữ liệu đã cào.
+# Thư mục kết quả của cào theo tỉnh: không cho ghi vào để khỏi lẫn / mất dữ liệu đã cào.
 PROTECTED_OUTPUT_DIRS = [
     PROJECT_DIR / "output",
     PROJECT_DIR / "output_server",
@@ -86,7 +76,7 @@ def resolve_output_dir(
     output_text: Optional[str],
 ) -> Path:
     """
-    Thư mục kết quả (tương đối thì tính từ thư mục cao_theo_nganh); trùng thư mục của tool cào theo tỉnh thì dừng.
+    Thư mục kết quả (tương đối thì tính từ thư mục cao_theo_nganh); trùng thư mục của cào theo tỉnh thì dừng.
     """
     output_dir = Path(output_text or config_nganh.OUTPUT_DIR)
     if not output_dir.is_absolute():
@@ -94,7 +84,7 @@ def resolve_output_dir(
 
     output_dir = output_dir.resolve()
     if output_dir in [protected_dir.resolve() for protected_dir in PROTECTED_OUTPUT_DIRS]:
-        sys.exit(f"Không ghi vào {output_dir}: đó là thư mục kết quả của tool cào theo tỉnh. Chọn thư mục khác.")
+        sys.exit(f"Không ghi vào {output_dir}: đó là thư mục kết quả của cào theo tỉnh. Chọn thư mục khác.")
 
     return output_dir
 
@@ -129,26 +119,23 @@ def build_settings(
     )
 
 
-def list_industries(
+def print_industries(
     settings: Settings,
     keyword: str,
 ) -> int:
     """
     In các ngành trên site có chứa từ khóa: số công ty | đường dẫn | tên ngành.
     """
-    http_client = build_http_client(settings)
-    industry_entries = fetch_industry_index(http_client)
+    industry_entries = fetch_industry_index(build_http_client(settings))
     if not industry_entries:
         print("Không đọc được danh mục ngành https://infodoanhnghiep.com/nganh/")
 
         return 1
 
-    keyword_key = to_ascii_key(keyword)
-    matched_entries = [
-        industry_entry
-        for industry_entry in industry_entries
-        if keyword_key in to_ascii_key(industry_entry.name)
-    ]
+    matched_entries = find_industries(
+        industry_entries,
+        keyword,
+    )
     for industry_entry in matched_entries:
         company_count = f"{industry_entry.company_count:,}" if industry_entry.company_count is not None else "?"
         print(f'{company_count:>8} | "{industry_entry.slug}" | {industry_entry.name}')
@@ -158,157 +145,15 @@ def list_industries(
     return 0
 
 
-def run_industry_crawl(
-    settings: Settings,
-    industries: dict[str, str],
-    max_pages: Optional[int],
-) -> int:
-    """
-    Duyệt danh sách các ngành, chạy từng công ty qua các nguồn bổ sung của lead_crawler rồi ghi CSV.
-    Trả về số công ty mới ghi được.
-    """
-    http_client = build_http_client(settings)
-    # Khởi tạo để đặt giãn cách request cho infodoanhnghiep.com (kể cả khi tắt trang chi tiết).
-    InfoDoanhNghiepSource(
-        http_client,
-        settings.infodoanhnghiep_delay_seconds,
-        False,
-    )
-    tra_ten_cong_ty_source = TraTenCongTySource(
-        http_client,
-        settings.tratencongty_delay_seconds,
-        settings.tratencongty_fetch_detail,
-        settings.tratencongty_search_by_name,
-        {},
-    )
-    # Thay nguồn infodoanhnghiep bằng lớp con đọc thêm địa chỉ trước / sau sáp nhập của công ty cũ.
-    enrichment_sources = [
-        InfoDoanhNghiepAddressSource(
-            http_client,
-            settings.infodoanhnghiep_delay_seconds,
-            False,
-        )
-        if type(enrichment_source) is InfoDoanhNghiepSource
-        else enrichment_source
-        for enrichment_source in build_enrichment_sources(
-            settings,
-            http_client,
-            tra_ten_cong_ty_source,
-        )
-    ]
-
-    industry_entries = {industry_entry.slug: industry_entry for industry_entry in fetch_industry_index(http_client)}
-    if not industry_entries:
-        logger.warning("Không đọc được danh mục ngành, không biết trước số trang (dừng khi hết công ty mới)")
-
-    company_counts = {}
-    for slug, industry_name in list(industries.items()):
-        industry_entry = industry_entries.get(slug)
-        if industry_entries and industry_entry is None:
-            logger.warning("Ngành '%s' (%s) không còn trong danh mục của site, kiểm tra lại đường dẫn", industry_name, slug)
-
-        # Ngành truyền bằng --industries (không có trong config_nganh.py): lấy tên theo danh mục của site.
-        if industry_entry is not None and industry_name == slug:
-            industries[slug] = industry_entry.name
-
-        company_counts[slug] = industry_entry.company_count if industry_entry else None
-
-    known_total = sum(company_count or 0 for company_count in company_counts.values())
-    logger.info(
-        "Cào %d ngành, khoảng %s công ty (cả nước) | Nguồn bổ sung: %s | Kết quả: %s",
-        len(industries),
-        f"{known_total:,}",
-        ", ".join(enrichment_source.name for enrichment_source in enrichment_sources) or "không",
-        settings.output_dir / "companies.csv",
-    )
-
-    csv_store = CsvStore(
-        settings.output_dir,
-        settings.write_contacts_file,
-    )
-    written_count = 0
-    try:
-        industry_companies = iter_industry_companies(
-            http_client,
-            industries,
-            company_counts,
-            max_pages,
-            settings.output_dir / PROGRESS_FILE_NAME,
-        )
-        for industry_name, company in industry_companies:
-            if csv_store.is_known(company):
-                continue
-
-            contact_persons = enrich_company(
-                company,
-                enrichment_sources,
-            )
-            complete_company(
-                company,
-                industry_name,
-            )
-            if csv_store.is_known(company):
-                logger.info("  Bỏ qua (đã có, MST %s): %s", company.tax_code or "-", company.company_name)
-                csv_store.remember(company)
-                continue
-
-            contact_persons = finalize_contacts(
-                company,
-                contact_persons,
-            )
-            csv_store.write(
-                company,
-                contact_persons,
-            )
-            written_count += 1
-            logger.info(
-                "  [%d] %s | %s | MST %s | SĐT %s | nguồn: %s",
-                written_count,
-                company.company_name,
-                company.city or "-",
-                company.tax_code or "-",
-                company.phone or "-",
-                ", ".join(company.sources),
-            )
-
-            if settings.max_companies and written_count >= settings.max_companies:
-                logger.info("Đã đạt giới hạn %d công ty", settings.max_companies)
-                break
-    finally:
-        csv_store.close()
-
-    return written_count
-
-
-def complete_company(
-    company: Company,
-    industry_name: str,
-) -> None:
-    """
-    Sau khi tra các nguồn: điền địa chỉ / ngành chính còn trống, lấy Tỉnh/TP từ địa chỉ (tỉnh mới).
-    """
-    company.set_if_empty("address", company.registered_address)
-    company.set_if_empty("industry", industry_name)
-    company.city = (
-        province_from_address(company.address)
-        or province_from_address(company.registered_address)
-        or company.city
-    )
-
-
 def main() -> int:
     """
     Chạy chương trình; trả về mã thoát (0 = thành công).
     """
-    # Console Windows mặc định cp1252 không in được tiếng Việt.
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
-
+    use_utf8_console()
     arguments = parse_args()
     settings = build_settings(arguments)
     if arguments.list_industries is not None:
-        return list_industries(
+        return print_industries(
             settings,
             arguments.list_industries,
         )

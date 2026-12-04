@@ -2,8 +2,9 @@
 
 Lọc `companies.csv` (file kết quả của tool cào) lấy các doanh nghiệp có mã ngành trong cột *Ngành nghề đăng ký (mã VSIC)*, ghi ra file CSV mới. Chỉ dùng thư viện có sẵn của Python, không cần cài thêm gói.
 
-- `loc_theo_vsic.py`: chạy lọc.
-- `vsic.py`: tách cột ngành nghề thành từng mã, tìm ngành chính.
+- `loc_theo_vsic.py`: file chạy (đọc tham số, in tóm tắt).
+- `lead_crawler/vsic.py`: tách cột ngành nghề thành từng mã, tìm ngành chính.
+- `lead_crawler/vsic_filter.py`: đọc từng dòng `companies.csv` (không nạp cả file vào RAM), ghi file kết quả.
 
 ## Chạy trên máy (PyCharm)
 
@@ -30,22 +31,26 @@ Màn hình in tóm tắt: tổng số công ty, số công ty không có mã VSI
 
 Cách đọc cột ngành nghề: mỗi ngành bắt đầu bằng mã ở đầu ô hoặc sau dấu `;`, có thể kèm chữ cái phân ngành (`C3250`) và nhãn `(Chính)`. Tên ngành có thể chứa `;` nên không tách ô theo `;`.
 
-## Chạy trên server (khi cào xong)
+## Chạy trên server
 
-Image `mkt-lead-crawler` chưa có thư mục này nên chép thư mục lên server rồi chạy bằng image đó (không cần build lại, không ảnh hưởng container đang cào). Từ Git Bash trên máy:
+Image `mkt-lead-crawler` đã có thư mục này (cập nhật bằng `chay_tren_server.sh`, xem README chính). Muốn chỉ cập nhật image mà không khởi động lại container đang cào: `bash /root/chay_tren_server.sh --chi-build`. Lọc không ảnh hưởng container đang cào.
 
-```bash
-scp -r /d/mkt-lead-crawler/loc_du_lieu root@IP_SERVER:/opt/mkt-lead-crawler/
-```
-
-Trên server:
+Lọc dữ liệu cào theo tỉnh, trên server:
 
 ```bash
-docker run --rm -v /opt/mkt-lead-crawler/output:/app/output -v /opt/mkt-lead-crawler/loc_du_lieu:/app/loc_du_lieu --entrypoint python mkt-lead-crawler loc_du_lieu/loc_theo_vsic.py 3250
+docker run --rm -v /opt/mkt-lead-crawler/output:/app/output --entrypoint python mkt-lead-crawler loc_du_lieu/loc_theo_vsic.py 3250
 ```
 
-Kết quả ở `/opt/mkt-lead-crawler/output/loc_vsic_3250.csv`. Tải về máy:
+Kết quả ở `/opt/mkt-lead-crawler/output/loc_vsic_3250.csv`. Tải về máy (Git Bash):
 
 ```bash
 scp root@IP_SERVER:/opt/mkt-lead-crawler/output/loc_vsic_3250.csv /d/mkt-lead-crawler/output_server/
 ```
+
+Lọc dữ liệu cào theo ngành, trên server:
+
+```bash
+docker run --rm -v /opt/mkt-lead-crawler/cao_theo_nganh/output:/app/cao_theo_nganh/output --entrypoint python mkt-lead-crawler loc_du_lieu/loc_theo_vsic.py 3250 --input cao_theo_nganh/output/companies.csv
+```
+
+Kết quả ở `/opt/mkt-lead-crawler/cao_theo_nganh/output/loc_vsic_3250.csv`.

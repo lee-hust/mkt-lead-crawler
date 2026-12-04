@@ -1,13 +1,12 @@
 """
-Danh sách công ty theo ngành trên infodoanhnghiep.com (https://infodoanhnghiep.com/nganh/<ngành>/trang-N/, cả nước,
-20 công ty / trang, mới lên trước): đọc danh mục ngành, duyệt xen kẽ các ngành từng trang, tạo Company để chạy
-qua các nguồn bổ sung có sẵn của tool. Dùng lại hàm đọc trang danh sách và file tiến độ của lead_crawler, không sửa.
+infodoanhnghiep.com: danh mục ngành (https://infodoanhnghiep.com/nganh/) và danh sách công ty của từng ngành
+(/nganh/<ngành>/trang-N/, cả nước, 20 công ty / trang, mới lên trước). Dùng chung hàm duyệt danh sách,
+file tiến độ và cách đọc trang danh sách với danh sách theo tỉnh (infodoanhnghiep.py).
 """
 
 import logging
 import math
 import re
-from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
@@ -17,26 +16,21 @@ from typing import Optional
 from lead_crawler.html_soup import make_soup
 from lead_crawler.http_client import HttpClient
 from lead_crawler.models import Company
+from lead_crawler.provinces import province_from_address
 from lead_crawler.sources.infodoanhnghiep import (
     BASE_URL,
-    HOST,
     TAX_CODE_SOURCE_INFODOANHNGHIEP,
     InfoDoanhNghiepSource,
-    InfoPage,
-    parse_listing_page,
+    iter_interleaved_listings,
+    iter_listing_pages,
     read_done_pages,
-    save_done_pages,
 )
-from lead_crawler.text_utils import clean_text
-
-from tinh_thanh import province_from_address
+from lead_crawler.text_utils import clean_text, to_ascii_key
 
 logger = logging.getLogger(__name__)
 
 INDUSTRY_INDEX_URL = BASE_URL + "/nganh/"
 COMPANIES_PER_PAGE = 20
-# Số trang lỗi liên tiếp thì dừng ngành đó.
-MAX_FAILED_PAGES = 3
 # File lưu trang đã xong của từng ngành (trong thư mục kết quả), chạy lại thì đọc tiếp.
 PROGRESS_FILE_NAME = "tien_do_nganh.json"
 
@@ -45,34 +39,10 @@ SEARCH_CATEGORY_PREFIX = "Ngành (infodoanhnghiep): "
 MATCHED_BY = "Địa chỉ (danh sách theo ngành)"
 
 
-class InfoDoanhNghiepAddressSource(InfoDoanhNghiepSource):
-    """
-    Như InfoDoanhNghiepSource, thêm địa chỉ cho công ty cũ: trang chi tiết của các công ty này không có ô "Địa chỉ"
-    mà có "Địa chỉ (trước sáp nhập)" và "Địa chỉ (sau sáp nhập - tham khảo)", lớp gốc không đọc hai ô đó.
-    """
-
-    def _apply(
-        self,
-        company: Company,
-        info_page: InfoPage,
-    ) -> None:
-        """
-        Điền như lớp gốc, rồi lấy địa chỉ đăng ký = địa chỉ trước sáp nhập, địa chỉ = địa chỉ sau sáp nhập (tỉnh mới).
-        """
-        super()._apply(
-            company,
-            info_page,
-        )
-        old_address = info_page.values.get("dia-chi-truoc-sap-nhap", "")
-        new_address = info_page.values.get("dia-chi-sau-sap-nhap-tham-khao", "")
-        company.set_if_empty("registered_address", old_address or new_address)
-        company.set_if_empty("address", new_address or old_address)
-
-
 @dataclass
 class IndustryEntry:
     """
-    Một ngành trong danh mục https://infodoanhnghiep.com/nganh/: đường dẫn, tên, số công ty (None nếu không đọc được).
+    Một ngành trong danh mục: đường dẫn (phần sau /nganh/), tên, số công ty (None nếu không đọc được).
     """
 
     slug: str
@@ -123,16 +93,20 @@ def fetch_industry_index(
     return parse_industry_index(index_html)
 
 
-def industry_page_url(
-    slug: str,
-    page_number: int,
-) -> str:
+def find_industries(
+    industry_entries: list[IndustryEntry],
+    keyword: str,
+) -> list[IndustryEntry]:
     """
-    Link trang danh sách N của một ngành (trang 1 không có /trang-1/).
+    Các ngành có tên chứa từ khóa (không phân biệt dấu, hoa thường).
     """
-    page_path = f"trang-{page_number}/" if page_number > 1 else ""
+    keyword_key = to_ascii_key(keyword)
 
-    return f"{INDUSTRY_INDEX_URL}{slug}/{page_path}"
+    return [
+        industry_entry
+        for industry_entry in industry_entries
+        if keyword_key in to_ascii_key(industry_entry.name)
+    ]
 
 
 def last_page_number(
@@ -158,13 +132,14 @@ def iter_industry_companies(
 ) -> Iterator[tuple[str, Company]]:
     """
     Duyệt danh sách các ngành xen kẽ (trang 1 mọi ngành, rồi trang 2...), trả về (tên ngành, công ty).
+    industries: đường dẫn ngành -> tên; company_counts: đường dẫn ngành -> số công ty (để biết trang cuối).
     Mỗi trang xử lý xong thì ghi vào progress_path; chạy lại đọc tiếp từ trang sau đó.
     """
     done_pages = read_done_pages(progress_path)
     if done_pages:
         logger.info("[ngành] đọc tiếp sau trang đã xong (%s): %s", progress_path.name, done_pages)
 
-    industry_page_iterators = deque()
+    industry_pages: dict[str, Iterator[tuple[int, list[tuple[str, Company]]]]] = {}
     for slug, industry_name in industries.items():
         first_page = done_pages.get(slug, 0) + 1
         last_page = last_page_number(
@@ -175,33 +150,20 @@ def iter_industry_companies(
             logger.info("[ngành] %s: đã xong %d trang, bỏ qua", industry_name, last_page)
             continue
 
-        industry_page_iterators.append(
-            iter_industry_pages(
-                http_client,
-                slug,
-                industry_name,
-                first_page,
-                last_page,
-            )
+        industry_pages[slug] = iter_industry_pages(
+            http_client,
+            slug,
+            industry_name,
+            first_page,
+            last_page,
         )
 
-    while industry_page_iterators and not http_client.is_blocked(HOST):
-        industry_page_iterator = industry_page_iterators.popleft()
-        industry_page = next(industry_page_iterator, None)
-        if industry_page is None:
-            continue
-
-        slug, industry_name, page_number, companies = industry_page
-        for company in companies:
-            yield industry_name, company
-
-        # Tới đây thì mọi công ty của trang đã được xử lý xong.
-        done_pages[slug] = page_number
-        save_done_pages(
-            progress_path,
-            done_pages,
-        )
-        industry_page_iterators.append(industry_page_iterator)
+    yield from iter_interleaved_listings(
+        http_client,
+        industry_pages,
+        done_pages,
+        progress_path,
+    )
 
 
 def iter_industry_pages(
@@ -210,58 +172,23 @@ def iter_industry_pages(
     industry_name: str,
     first_page: int,
     last_page: Optional[int],
-) -> Iterator[tuple[str, str, int, list[Company]]]:
+) -> Iterator[tuple[int, list[tuple[str, Company]]]]:
     """
-    Từng trang danh sách của một ngành: (đường dẫn, tên ngành, số trang, công ty). Dừng ở last_page, khi gặp trang
-    toàn công ty đã gặp hoặc MAX_FAILED_PAGES trang lỗi liên tiếp.
+    Từng trang danh sách của một ngành: (số trang, [(tên ngành, công ty)]).
     """
-    seen_tax_codes: set[str] = set()
-    failed_count = 0
-    page_number = first_page
-    while last_page is None or page_number <= last_page:
-        page_html = http_client.get_text(
-            industry_page_url(slug, page_number),
-            wait_if_rate_limited=True,
-        )
-        if page_html is None:
-            failed_count += 1
-            if http_client.is_blocked(HOST) or failed_count >= MAX_FAILED_PAGES:
-                logger.info("[ngành] %s: không đọc được trang %d, dừng ngành này", industry_name, page_number)
-
-                return
-
-            page_number += 1
-            continue
-
-        failed_count = 0
-        listing_items = [
-            listing_item
-            for listing_item in parse_listing_page(page_html)
-            if listing_item["tax_code"] not in seen_tax_codes
-        ]
-        if not listing_items:
-            logger.info("[ngành] %s trang %d không có công ty mới, dừng ngành này", industry_name, page_number)
-
-            return
-
-        seen_tax_codes.update(listing_item["tax_code"] for listing_item in listing_items)
-        logger.info(
-            "[ngành] %s trang %d/%s: %d công ty",
-            industry_name,
-            page_number,
-            last_page or "?",
-            len(listing_items),
-        )
+    listing_pages = iter_listing_pages(
+        http_client,
+        industry_name,
+        f"nganh/{slug}",
+        first_page,
+        last_page,
+    )
+    for page_number, listing_items in listing_pages:
         companies = [
-            company_from_industry_listing(
-                listing_item,
-                industry_name,
-            )
+            (industry_name, company_from_industry_listing(listing_item, industry_name))
             for listing_item in listing_items
         ]
-        yield slug, industry_name, page_number, companies
-
-        page_number += 1
+        yield page_number, companies
 
 
 def company_from_industry_listing(

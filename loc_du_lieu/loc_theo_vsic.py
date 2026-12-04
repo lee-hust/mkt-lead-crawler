@@ -1,26 +1,21 @@
 """
-Lọc companies.csv theo mã ngành VSIC, ghi ra file CSV mới (giữ nguyên các cột, thêm 2 cột cuối).
+Lọc companies.csv theo mã ngành VSIC, ghi ra file CSV mới (logic ở lead_crawler/vsic.py và lead_crawler/vsic_filter.py).
 PyCharm: Run file này (lọc theo DEFAULT_CODES); dòng lệnh: python loc_du_lieu/loc_theo_vsic.py --help.
 """
 
 import argparse
-import csv
 import sys
-from collections import Counter
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from vsic import (
-    MAIN_INDUSTRY_COLUMN,
-    REGISTERED_INDUSTRIES_COLUMN,
-    find_main_industry,
-    is_code_matched,
-    normalize_code_filter,
-    parse_registered_industries,
-)
-
 PROJECT_DIR = Path(__file__).resolve().parent.parent
+# Chạy thẳng file này thì Python chỉ thấy thư mục loc_du_lieu: thêm thư mục dự án để import được lead_crawler.
+if str(PROJECT_DIR) not in sys.path:
+    sys.path.insert(1, str(PROJECT_DIR))
+
+from lead_crawler.runtime import use_utf8_console  # noqa: E402
+from lead_crawler.vsic import normalize_code_filter  # noqa: E402
+from lead_crawler.vsic_filter import default_output_path, filter_companies  # noqa: E402
 
 # Mã cần lọc khi không truyền mã nào (Run thẳng trong PyCharm)
 DEFAULT_CODES = ["3250"]
@@ -31,27 +26,6 @@ DEFAULT_INPUT_PATHS = [
     PROJECT_DIR / "output_server" / "companies.csv",
     PROJECT_DIR / "output" / "companies.csv",
 ]
-
-# utf-8-sig thêm BOM để Excel mở CSV tiếng Việt không lỗi font (giống file companies.csv)
-CSV_ENCODING = "utf-8-sig"
-
-MATCHED_CODES_COLUMN = "Mã VSIC khớp lọc"
-IS_MAIN_INDUSTRY_COLUMN = "Là ngành chính"
-PROVINCE_COLUMN = "Tỉnh/TP"
-
-
-@dataclass
-class FilterSummary:
-    """
-    Số liệu sau khi lọc.
-    """
-
-    row_count: int = 0
-    no_code_row_count: int = 0
-    matched_row_count: int = 0
-    main_industry_row_count: int = 0
-    written_row_count: int = 0
-    province_counter: Counter = field(default_factory=Counter)
 
 
 def parse_args() -> argparse.Namespace:
@@ -92,96 +66,11 @@ def default_input_path() -> Optional[Path]:
     return None
 
 
-def default_output_path(
-    input_path: Path,
-    code_filters: list[str],
-    main_only: bool,
-) -> Path:
-    """
-    loc_vsic_3250.csv (thêm _nganh_chinh khi chỉ lấy ngành chính), cạnh file đầu vào.
-    """
-    suffix = "_nganh_chinh" if main_only else ""
-
-    return input_path.with_name(f"loc_vsic_{'_'.join(code_filters)}{suffix}.csv")
-
-
-def filter_companies(
-    input_path: Path,
-    output_path: Path,
-    code_filters: list[str],
-    main_only: bool,
-) -> FilterSummary:
-    """
-    Đọc lần lượt từng dòng (không nạp cả file vào RAM), ghi các công ty có mã ngành khớp.
-    """
-    filter_summary = FilterSummary()
-    with (
-        input_path.open("r", encoding=CSV_ENCODING, newline="") as input_file,
-        output_path.open("w", encoding=CSV_ENCODING, newline="") as output_file,
-    ):
-        csv_reader = csv.reader(input_file)
-        headers = next(csv_reader, None)
-        if not headers or REGISTERED_INDUSTRIES_COLUMN not in headers:
-            raise ValueError(f'File không có cột "{REGISTERED_INDUSTRIES_COLUMN}": {input_path}')
-
-        registered_industries_index = headers.index(REGISTERED_INDUSTRIES_COLUMN)
-        main_industry_index = headers.index(MAIN_INDUSTRY_COLUMN) if MAIN_INDUSTRY_COLUMN in headers else -1
-        province_index = headers.index(PROVINCE_COLUMN) if PROVINCE_COLUMN in headers else -1
-
-        csv_writer = csv.writer(output_file)
-        csv_writer.writerow(headers + [MATCHED_CODES_COLUMN, IS_MAIN_INDUSTRY_COLUMN])
-
-        for row in csv_reader:
-            if not any(row):
-                continue
-
-            filter_summary.row_count += 1
-            row = row + [""] * (len(headers) - len(row))
-            registered_industries = parse_registered_industries(row[registered_industries_index])
-            if not registered_industries:
-                filter_summary.no_code_row_count += 1
-                continue
-
-            matched_industries = [
-                registered_industry
-                for registered_industry in registered_industries
-                if is_code_matched(registered_industry.code, code_filters)
-            ]
-            if not matched_industries:
-                continue
-
-            main_industry_name = row[main_industry_index] if main_industry_index >= 0 else ""
-            main_industry = find_main_industry(registered_industries, main_industry_name)
-            is_main_industry = any(
-                matched_industry is main_industry
-                for matched_industry in matched_industries
-            )
-            filter_summary.matched_row_count += 1
-            if is_main_industry:
-                filter_summary.main_industry_row_count += 1
-
-            if main_only and not is_main_industry:
-                continue
-
-            matched_codes = list(dict.fromkeys(matched_industry.code for matched_industry in matched_industries))
-            csv_writer.writerow(row + ["; ".join(matched_codes), "Có" if is_main_industry else "Không"])
-            filter_summary.written_row_count += 1
-            province = row[province_index].strip() if province_index >= 0 else ""
-            filter_summary.province_counter[province or "(trống)"] += 1
-
-    return filter_summary
-
-
 def main() -> int:
     """
     Chạy lọc và in tóm tắt.
     """
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-
-    # Ô ngành nghề có thể dài hơn giới hạn mặc định 128 KB của module csv
-    csv.field_size_limit(2**31 - 1)
-
+    use_utf8_console()
     arguments = parse_args()
     try:
         code_filters = list(dict.fromkeys(normalize_code_filter(code) for code in arguments.codes or DEFAULT_CODES))

@@ -1,12 +1,15 @@
 .idea/
 .venv/
 venv/
-output/
-__pycache__/
-*.pyc
+# Dữ liệu cào (cả trong thư mục con, vd. cao_theo_nganh/output): không gửi vào lúc build
+**/output/
+**/output_server/
+output_cu/
+**/__pycache__/
+**/*.pyc
 .git/
 .gitignore
-README.md
+**/README.md
 input_template.csv
 chay_tren_server.sh
 Dockerfile
